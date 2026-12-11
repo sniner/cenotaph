@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .names import record_path
 from .probe import VIDEO_SUFFIXES
 
 TMP_SUFFIX = ".cenotaph-tmp"
@@ -52,10 +53,13 @@ def looks_like_title(folder: Path) -> bool:
 def find_titles(root: Path, exclude: frozenset[Path] = frozenset()) -> Discovery:
     """Find the title folders below root; the search does not descend into them.
 
-    Paths in the result and in exclude are relative to root. A folder that cannot be
-    read is listed in Discovery.unreadable rather than raising, so one broken folder
-    does not stop the run; the caller must not treat titles below it as gone.
+    Paths in the result and in exclude are relative to root; the result keeps the
+    names the file system returned, exclude matches them in record spelling. A folder
+    that cannot be read is listed in Discovery.unreadable rather than raising, so one
+    broken folder does not stop the run; the caller must not treat titles below it as
+    gone.
     """
+    excluded = {record_path(e) for e in exclude}
     found = Discovery()
     pending = [root]
     while pending:
@@ -68,7 +72,11 @@ def find_titles(root: Path, exclude: frozenset[Path] = frozenset()) -> Discovery
         for entry in entries:
             rel = entry.relative_to(root)
             try:
-                if rel in exclude or is_skipped(entry) or not entry.is_dir():
+                if (
+                    record_path(rel) in excluded
+                    or is_skipped(entry)
+                    or not entry.is_dir()
+                ):
                     continue
                 is_title = looks_like_title(entry)
             except OSError as e:

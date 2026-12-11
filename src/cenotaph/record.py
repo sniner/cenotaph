@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .library import TMP_SUFFIX, is_series, list_files
+from .names import record_name, record_path
 from .probe import VIDEO_SUFFIXES, Json, Probe, ProbeError
 from .summary import render_summary, stream_flags, tag
 
@@ -171,7 +172,7 @@ def record_file(
         and same_mtime(old["mtime_ns"], st.st_mtime_ns)
     )
     entry: Json = {
-        "path": rel_file.as_posix(),
+        "path": record_name(rel_file),
         "size": st.st_size,
         # The recorded time stays when it matches, or every run through a mount of
         # different precision would rewrite the record.
@@ -187,7 +188,7 @@ def record_file(
             except ProbeError as e:
                 entry["probe_error"] = str(e)
                 result.errors.append(f"{entry['path']}: cannot read the tracks: {e}")
-    dst = ctx.target / Path(result.path) / rel_file
+    dst = ctx.target / result.path / entry["path"]
     entry["copied"] = copy_file(ctx, src, dst, entry, result)
 
     if old is None:
@@ -197,6 +198,21 @@ def record_file(
     elif not same:
         result.notes.append(describe_change(old, entry))
     return entry
+
+
+def index_files(manifest: Json | None) -> dict[str, Json]:
+    """Return the file entries of a manifest by their record name.
+
+    A manifest may list one file under two Unicode spellings, one of them marked
+    missing by a run through another mount; the entry that is not missing wins.
+    """
+    files: dict[str, Json] = {}
+    for f in manifest["files"] if manifest else []:
+        name = record_name(f["path"])
+        seen = files.get(name)
+        if seen is None or (seen.get("missing_since") and not f.get("missing_since")):
+            files[name] = {**f, "path": name}
+    return files
 
 
 def keep_missing(
@@ -215,15 +231,18 @@ def keep_missing(
 
 
 def record_title(ctx: Context, rel: Path) -> TitleResult:
-    """Bring the record of one title folder in TARGET up to date."""
-    result = TitleResult(rel.as_posix())
-    src_dir, dst_dir = ctx.source / rel, ctx.target / rel
+    """Bring the record of one title folder in TARGET up to date.
+
+    rel is the folder as the source names it; the record uses record_path(rel).
+    """
+    result = TitleResult(record_name(rel))
+    src_dir, dst_dir = ctx.source / rel, ctx.target / record_path(rel)
     try:
         old = load_manifest(dst_dir / MANIFEST)
         kind = "series" if is_series(src_dir) else "movie"
-        old_files = {f["path"]: f for f in old["files"]} if old else {}
+        old_files = index_files(old)
         entries = [
-            record_file(ctx, src_dir, f, old_files.get(f.as_posix()), result)
+            record_file(ctx, src_dir, f, old_files.get(record_name(f)), result)
             for f in list_files(src_dir)
         ]
     except (OSError, ManifestError) as e:
@@ -233,7 +252,7 @@ def record_title(ctx: Context, rel: Path) -> TitleResult:
     entries += keep_missing(old_files, {e["path"] for e in entries}, ctx, result)
     manifest: Json = {
         "format": FORMAT,
-        "path": rel.as_posix(),
+        "path": result.path,
         "kind": kind,
         "files": sorted(entries, key=lambda e: e["path"]),
     }
@@ -252,7 +271,7 @@ def record_title(ctx: Context, rel: Path) -> TitleResult:
 
 
 def mark_missing(ctx: Context, rel: Path) -> TitleResult:
-    result = TitleResult(rel.as_posix(), status="missing")
+    result = TitleResult(record_name(rel), status="missing")
     dst_dir = ctx.target / rel
     try:
         manifest = load_manifest(dst_dir / MANIFEST)

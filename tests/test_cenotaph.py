@@ -3,7 +3,9 @@ import json
 import os
 import shutil
 import subprocess
+import unicodedata
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -165,6 +167,37 @@ def test_record_from_a_coarser_mount_is_unchanged(library: Path, tmp_path: Path)
     assert probe.calls == []
     assert not result.has_changes
     assert {f["mtime_ns"] for f in manifest(target, MOVIE)["files"]} == {whole}
+
+
+def test_spelling_of_another_mount_is_the_same_title(
+    library: Path,
+    tmp_path: Path,
+) -> None:
+    # The SMB client of macOS may return names in NFD, gvfs on Linux in NFC.
+    title = Path("Movies/Die Brücke (1959)")
+    video = "Die Brücke (1959).mkv"
+
+    def make_title(form: Literal["NFC", "NFD"]) -> None:
+        folder = library / unicodedata.normalize(form, str(title))
+        shutil.rmtree(library / title, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        f = write(folder / unicodedata.normalize(form, video), b"v" * 500)
+        os.utime(f, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+
+    target = tmp_path / "dst"
+    make_title("NFD")
+    run(library, target, probe=FakeProbe())
+    data = manifest(target, title)
+    assert data["path"] == title.as_posix()
+    assert [f["path"] for f in data["files"]] == [video]
+
+    make_title("NFC")
+    probe = FakeProbe()
+    result = run(library, target, probe=probe)
+
+    assert probe.calls == []
+    assert not result.has_changes
+    assert len(list((target / "Movies").glob("Die*"))) == 1
 
 
 def test_changed_file_is_probed_again(library: Path, tmp_path: Path) -> None:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import CONFIG, Config, ConfigError, load_config, write_config
 from .library import find_titles
+from .names import record_name, record_path
 from .probe import Probe, ffprobe
 from .record import (
     MANIFEST,
@@ -180,11 +181,13 @@ def run(
             reason,
         )
     known = find_manifests(target)
-    found_set = set(found)
+    found_keys = {record_path(rel) for rel in found}
+    unseen_keys = [record_path(rel) for rel in unseen]
     gone = [
         rel
         for rel in known
-        if rel not in found_set and not any(rel.is_relative_to(u) for u in unseen)
+        if record_path(rel) not in found_keys
+        and not any(record_path(rel).is_relative_to(u) for u in unseen_keys)
     ]
     newly_missing = newly_missing_titles(target, gone)
     if not allow_missing:
@@ -199,7 +202,7 @@ def run(
     titles += [mark_missing(ctx, rel) for rel in newly_missing]
     titles += [
         TitleResult(
-            rel.as_posix(), "error", errors=[f"cannot read this folder: {reason}"]
+            record_name(rel), "error", errors=[f"cannot read this folder: {reason}"]
         )
         for rel, reason in discovery.unreadable.items()
     ]
