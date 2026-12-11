@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import shutil
@@ -8,7 +9,7 @@ import pytest
 
 from cenotaph import record
 from cenotaph.config import CONFIG
-from cenotaph.library import find_titles
+from cenotaph.library import TMP_SUFFIX, find_titles
 from cenotaph.probe import Json, ProbeError
 from cenotaph.record import MANIFEST, SUMMARY
 from cenotaph.run import Refusal, run
@@ -222,6 +223,48 @@ def test_probe_error_is_reported(library: Path, tmp_path: Path) -> None:
 
     assert len(result.errors) == 2
     assert "probe_error" in files_of(tmp_path / "dst", MOVIE)["featurettes/Making of.mkv"]
+
+
+def test_copy_needs_no_file_metadata(
+    library: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # macOS refuses to set the archive flag of a file from an SMB share.
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(shutil, "copystat", refuse)
+    src = library / MOVIE / "source" / "INFO.md"
+    os.utime(src, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+    target = tmp_path / "dst"
+
+    result = run(library, target, probe=FakeProbe())
+
+    assert result.errors == []
+    copy = target / MOVIE / "source" / "INFO.md"
+    assert copy.read_bytes() == b"# Heat"
+    assert copy.stat().st_mtime_ns == src.stat().st_mtime_ns
+
+
+def test_failed_copy_leaves_no_temp_file(
+    library: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(src: Path, dst: Path, **kwargs: object) -> None:
+        Path(dst).write_bytes(b"part")
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(shutil, "copyfile", broken)
+    target = tmp_path / "dst"
+
+    result = run(library, target, probe=FakeProbe())
+
+    messages = [e for t in result.errors for e in t.errors]
+    assert messages
+    assert all("cannot copy" in m for m in messages)
+    assert not list(target.rglob(f"*{TMP_SUFFIX}"))
 
 
 def test_target_inside_source_is_refused(library: Path) -> None:

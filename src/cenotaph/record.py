@@ -1,7 +1,9 @@
 """Recording one title folder: file list, tracks and copies."""
 
+import contextlib
 import json
 import logging
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,9 +109,15 @@ def copy_file(
     tmp = dst.with_name(dst.name + TMP_SUFFIX)
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, tmp)
+        # Content and modification time only, which is all is_current_copy compares.
+        # copy2 also copies file flags, and on macOS a file from an SMB share with the
+        # DOS archive bit carries SF_ARCHIVED, which only root may set (EPERM).
+        shutil.copyfile(src, tmp)
+        os.utime(tmp, ns=(entry["mtime_ns"], entry["mtime_ns"]))
         tmp.replace(dst)
     except OSError as e:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
         result.errors.append(f"{entry['path']}: cannot copy: {e}")
         return False
     return True
