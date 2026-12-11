@@ -90,13 +90,18 @@ def wants_copy(rel_file: Path, size: int) -> bool:
     return SOURCE_DIR in rel_file.parts[:-1] or size < COPY_LIMIT
 
 
+def same_mtime(a_ns: int, b_ns: int) -> bool:
+    # Mounts report modification times at different precision: FAT 2 s, gvfs on
+    # Linux whole seconds, SMB on macOS 100 ns.
+    return abs(a_ns - b_ns) < 2_000_000_000
+
+
 def is_current_copy(src_size: int, src_mtime_ns: int, dst: Path) -> bool:
     try:
         st = dst.stat()
     except FileNotFoundError:
         return False
-    # Some target filesystems (FAT, SMB) store modification times coarser than 1 ns.
-    return st.st_size == src_size and abs(st.st_mtime_ns - src_mtime_ns) < 2_000_000_000
+    return st.st_size == src_size and same_mtime(st.st_mtime_ns, src_mtime_ns)
 
 
 def copy_file(
@@ -160,15 +165,18 @@ def record_file(
 ) -> Json:
     src = title_dir / rel_file
     st = src.stat()
+    same = (
+        old is not None
+        and old["size"] == st.st_size
+        and same_mtime(old["mtime_ns"], st.st_mtime_ns)
+    )
     entry: Json = {
         "path": rel_file.as_posix(),
         "size": st.st_size,
-        "mtime_ns": st.st_mtime_ns,
+        # The recorded time stays when it matches, or every run through a mount of
+        # different precision would rewrite the record.
+        "mtime_ns": old["mtime_ns"] if same and old is not None else st.st_mtime_ns,
     }
-    same = old is not None and (old["size"], old["mtime_ns"]) == (
-        st.st_size,
-        st.st_mtime_ns,
-    )
     if src.suffix.lower() in VIDEO_SUFFIXES:
         if same and old is not None and old.get("probe") is not None:
             entry["probe"] = old["probe"]

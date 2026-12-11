@@ -145,6 +145,28 @@ def test_second_run_skips_unchanged(library: Path, tmp_path: Path) -> None:
     assert (target / MOVIE / MANIFEST).stat().st_mtime_ns == before
 
 
+def test_record_from_a_coarser_mount_is_unchanged(library: Path, tmp_path: Path) -> None:
+    # gvfs on Linux reports whole seconds, SMB on macOS 100 ns.
+    precise, whole = 1_600_000_000_400_000_000, 1_600_000_000_000_000_000
+    for f in (library / MOVIE).rglob("*"):
+        if f.is_file():
+            os.utime(f, ns=(precise, precise))
+    target = tmp_path / "dst"
+    run(library, target, probe=FakeProbe())
+    path = target / MOVIE / MANIFEST
+    data = json.loads(path.read_text())
+    for f in data["files"]:
+        f["mtime_ns"] = whole
+    path.write_text(json.dumps(data))
+
+    probe = FakeProbe()
+    result = run(library, target, probe=probe)
+
+    assert probe.calls == []
+    assert not result.has_changes
+    assert {f["mtime_ns"] for f in manifest(target, MOVIE)["files"]} == {whole}
+
+
 def test_changed_file_is_probed_again(library: Path, tmp_path: Path) -> None:
     target = tmp_path / "dst"
     run(library, target, probe=FakeProbe())
